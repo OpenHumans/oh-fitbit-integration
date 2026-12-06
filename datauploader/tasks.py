@@ -141,8 +141,6 @@ def fetch_fitbit_data(fitbit_member_id, access_token):
     # if not fitbit_data:
     #     start_date = arrow.get(member_since, 'YYYY-MM-DD')
 
-    print(query_result)
-
     # fitbit_data = {}
     # print(fitbit_data)
 

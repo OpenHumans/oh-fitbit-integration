@@ -3,14 +3,16 @@ import requests
 import os
 import base64
 import json
+import secrets
 import arrow
 
 from django.contrib import messages
 from django.contrib.auth import login, logout
 from django.shortcuts import render, redirect
 from django.conf import settings
+from django.urls import reverse
 from datauploader.tasks import fetch_fitbit_data
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, quote, urlencode
 from open_humans.models import OpenHumansMember
 from .models import FitbitMember
 from .helpers import get_fitbit_file, check_update
@@ -22,6 +24,47 @@ logger = logging.getLogger(__name__)
 # Fitbit settings
 fitbit_authorize_url = 'https://www.fitbit.com/oauth2/authorize'
 fitbit_token_url = 'https://api.fitbit.com/oauth2/token'
+fitbit_scopes = 'activity nutrition heartrate location nutrition profile settings sleep social weight'
+oh_authorize_url = 'https://www.openhumans.org/direct-sharing/projects/oauth2/authorize/'
+
+
+def new_oauth_state(request, session_key):
+    """
+    A random OAuth state for a flow this session starts, kept in the session
+    for the callback to check.
+    """
+    state = secrets.token_urlsafe(32)
+    request.session[session_key] = state
+    return state
+
+
+def oauth_state_matches(request, session_key):
+    """
+    Whether the callback's state is the one this session's flow started with.
+    The stored state is used up either way.
+    """
+    expected = request.session.pop(session_key, None)
+    state = request.GET.get('state') or ''
+    return bool(expected) and secrets.compare_digest(state, expected)
+
+
+def oh_login(request):
+    params = {
+        'client_id': settings.OPENHUMANS_CLIENT_ID,
+        'response_type': 'code',
+        'state': new_oauth_state(request, 'oh_oauth2_state'),
+    }
+    return redirect(oh_authorize_url + '?' + urlencode(params))
+
+
+def authorize_fitbit(request):
+    params = {
+        'response_type': 'code',
+        'client_id': settings.FITBIT_CLIENT_ID,
+        'scope': fitbit_scopes,
+        'state': new_oauth_state(request, 'fitbit_oauth2_state'),
+    }
+    return redirect(fitbit_authorize_url + '?' + urlencode(params, quote_via=quote))
 
 
 def user_logout(request):
@@ -70,7 +113,7 @@ def dashboard(request):
             allow_update = False
             fitbit_member = ''
             download_file = ''
-            auth_url = 'https://www.fitbit.com/oauth2/authorize?response_type=code&client_id='+settings.FITBIT_CLIENT_ID+'&scope=activity%20nutrition%20heartrate%20location%20nutrition%20profile%20settings%20sleep%20social%20weight'
+            auth_url = reverse('authorize_fitbit')
 
         context = {
             'oh_member': request.user.oh_member,
@@ -85,13 +128,16 @@ def dashboard(request):
 
 
 def complete_fitbit(request):
+    if not oauth_state_matches(request, 'fitbit_oauth2_state') or 'code' not in request.GET:
+        messages.info(request, ("Connecting your Fitbit account did not finish. "
+                                "Please try again."))
+        return redirect('/dashboard')
 
     code = request.GET['code']
 
     # Create Base64 encoded string of clientid:clientsecret for the headers for Fitbit
     # https://dev.fitbit.com/build/reference/web-api/oauth2/#access-token-request
     encode_fitbit_auth = str(settings.FITBIT_CLIENT_ID) + ":" + str(settings.FITBIT_CLIENT_SECRET)
-    print(encode_fitbit_auth)
     b64header = base64.b64encode(encode_fitbit_auth.encode("UTF-8")).decode("UTF-8")
     # Add the payload of code and grant_type. Construct headers
     payload = {'code': code, 'grant_type': 'authorization_code'}
@@ -181,6 +227,9 @@ def complete(request):
     Receive user from Open Humans. Store data, start upload.
     """
     logger.debug("Received user returning from Open Humans.")
+    if not oauth_state_matches(request, 'oh_oauth2_state'):
+        messages.info(request, "Logging in did not finish. Please log in again.")
+        return redirect('/')
     # Exchange code for token.
     # This creates an OpenHumansMember and associated user account.
     code = request.GET.get('code', '')
@@ -196,8 +245,7 @@ def complete(request):
                    'oh_proj_page': settings.OH_ACTIVITY_PAGE}
 
         if not hasattr(oh_member, 'fitbitmember'):
-            auth_url = 'https://www.fitbit.com/oauth2/authorize?response_type=code&client_id='+settings.FITBIT_CLIENT_ID+'&scope=activity%20nutrition%20heartrate%20location%20nutrition%20profile%20settings%20sleep%20social%20weight'
-            context['auth_url'] = auth_url
+            context['auth_url'] = reverse('authorize_fitbit')
             return render(request, 'main/fitbit.html',
                         context=context)
 
