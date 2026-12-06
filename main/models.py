@@ -51,7 +51,6 @@ class FitbitMember(models.Model):
                 'refresh_token': self.refresh_token},
             auth=requests.auth.HTTPBasicAuth(
                 settings.FITBIT_CLIENT_ID, settings.FITBIT_CLIENT_SECRET))
-        print(response.text)
         if response.status_code == 200:
             data = response.json()
             self.access_token = data['access_token']
